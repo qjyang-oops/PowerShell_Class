@@ -97,8 +97,8 @@ function Promote-ToDomainController {
         [Parameter(Mandatory = $true)]
         [string]$ServerIP,
 
-        # Target AD forest/domain name (replace XX with your initials as needed)
-        [string]$DomainName = "XXmicksandmacks.local",
+        # Target AD forest/domain name 
+        [string]$DomainName = "JYmicksandmacks.local",
         [string]$SafeModePassword = "Password1!",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
