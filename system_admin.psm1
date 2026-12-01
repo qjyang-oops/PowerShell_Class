@@ -1,44 +1,8 @@
-﻿#ClientPC initiates PSRemote session to WinServer
-function connect-to-computer{
-	param(
-		[string]$ServerIP
-    )
-    if([string]::IsNullOrWhiteSpace($ServerIP)){
-    $ServerIP = Read-Host "Enter the Server IP address (e.g., 192.168.115.165)"
-    }
-	Write-Host "Starting local WinRM service"
-	Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
-	Start-Service WinRM -ErrorAction SilentlyContinue
-
-	Set-Item WSMan:\localhost\Client\TrustedHosts -Value $ServerIP -Force
-	Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False
-
-	Write-Host "=== CONNECTING TO SERVER ===" -ForegroundColor Cyan
-
-	$cred = Get-Credential -Message "Enter the Server Administrator credentials ($ServerIP)"
-	$session = New-PSSession -ComputerName $ServerIP -Credential $cred
-
-	Enter-PSSession -Session $session
-	
-}
-
-Export-ModuleMember -Function @('connect-to-computer')
-
-
-$logDir  = "C:\Logs"
-$logFile = Join-Path -Path $logDir -ChildPath "logs.txt"
-
-# Create directory and log file if they don't exist
-if (-not (Test-Path -Path $logDir)) {
-    New-Item -Path $logDir -ItemType Directory -Force | Out-Null
-}
-if (-not (Test-Path -Path $logFile)) {
-    New-Item -Path $logFile -ItemType File -Force | Out-Null
-}
+﻿# Function to write log entries with date/time and task description
 function Write-ServerLog {
     [CmdletBinding()]
     param (
-        # Description of the task or script activity being recorded
+        # Description of the task or script action being logged
         [Parameter(Mandatory = $true)]
         [string]$Task,
 
@@ -46,247 +10,253 @@ function Write-ServerLog {
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
-    # Ensure the parent directory exists before writing
+    # Ensure the parent directory and log file exist
     $parentDir = Split-Path -Path $LogPath -Parent
     if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -Path $parentDir)) {
         New-Item -Path $parentDir -ItemType Directory -Force | Out-Null
     }
 
-    # Format entry as "YYYY-MM-DD HH:mm:ss - <Task>" and append in UTF-8
+    # Append timestamped entry in UTF-8
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $entry = "$timestamp - $Task"
-    Add-Content -Path $LogPath -Value $entry -Encoding UTF8
+    Add-Content -Path $LogPath -Value "$timestamp - $Task" -Encoding UTF8
 }
+
+function Invoke-RemoteServerLog {
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$Task,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ServerIP,
+
+        [PSCredential]$Credential,
+        [string]$LogPath = "C:\Logs\logs.txt"
+    )
+
+    # Execute Write-ServerLog remotely on the target server
+    $invokeParams = @{
+        ComputerName = $ServerIP
+        ScriptBlock  = {
+            param ($TaskMessage, $TargetLog)
+
+            $dir = Split-Path -Path $TargetLog -Parent
+            if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -Path $dir)) {
+                New-Item -Path $dir -ItemType Directory -Force | Out-Null
+            }
+
+            $entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $TaskMessage"
+            Add-Content -Path $TargetLog -Value $entry -Encoding UTF8
+        }
+        ArgumentList = @($Task, $LogPath)
+    }
+
+    if ($Credential) { $invokeParams.Credential = $Credential }
+    Invoke-Command @invokeParams
+}
+
+# Function to test server connection and verify logging functionality remotely
 
 function Test-ServerConnectionAndLog {
     [CmdletBinding()]
     param (
-        # Log message recorded to verify logging works
-        [string]$TaskMessage = "Verified connection and server logging",
-
-        # Target log file path on the server
+        [string]$TaskMessage = "Verified server connection and logging",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
-    # Confirm scripts are executing on the server and show host details
-    $serverInfo = [PSCustomObject]@{
-        ServerName = $env:COMPUTERNAME
-        IPv4       = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notlike "*Loopback*" } | Select-Object -First 1).IPAddress
-        LogPath    = $LogPath
-    }
+    $ipAddress = (Get-NetIPAddress -AddressFamily IPv4 |
+        Where-Object { $_.InterfaceAlias -notlike "*Loopback*" } |
+        Select-Object -First 1).IPAddress
 
-    # Ensure Write-ServerLog is available in this scope
-    if (-not (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue)) {
-        function Write-ServerLog {
-            [CmdletBinding()]
-            param (
-                [Parameter(Mandatory = $true)]
-                [string]$Task,
-                [string]$Path = "C:\Logs\logs.txt"
-            )
-            $dir = Split-Path -Path $Path -Parent
-            if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -Path $dir)) {
-                New-Item -Path $dir -ItemType Directory -Force | Out-Null
-            }
-            $entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - $Task"
-            Add-Content -Path $Path -Value $entry -Encoding UTF8
-        }
-    }
-
-    # Write the test entry and read back the last line to confirm
     Write-ServerLog -Task $TaskMessage -LogPath $LogPath
-    $latestEntry = Get-Content -Path $LogPath -Tail 1
 
     [PSCustomObject]@{
-        ConnectedServer = $serverInfo.ServerName
-        ServerIP        = $serverInfo.IPv4
-        LogFile         = $serverInfo.LogPath
-        LatestLogEntry  = $latestEntry
-        Status          = "OK"
+        ServerName     = $env:COMPUTERNAME
+        ServerIP       = $ipAddress
+        LogFile        = $LogPath
+        LatestLogEntry = (Get-Content -Path $LogPath -Tail 1)
+        Status         = "OK"
     }
 }
-Test-ServerConnectionAndLog
 
+# Function to promote Windows Server 2022 to a domain controller remotely
 function Promote-ToDomainController {
+    [CmdletBinding()]
     param (
-        [string]$ServerIP = "192.168.20.3",
+        [Parameter(Mandatory = $true)]
+        [string]$ServerIP,
+
+        
         [string]$DomainName = "JYmicksandmacks.local",
-        [string]$Password = "Password1",
+        [string]$SafeModePassword = "Password1!",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
+    # Prompt for server administrator credentials from the client
     $cred = Get-Credential -Message "Enter Administrator credentials for $ServerIP"
-    $safePass = ConvertTo-SecureString $Password -AsPlainText -Force
+    $dsrmSecurePass = ConvertTo-SecureString -String $SafeModePassword -AsPlainText -Force
 
     Invoke-Command -ComputerName $ServerIP -Credential $cred -ScriptBlock {
-        param ($TargetDomain, $DsrmPass, $LogFile)
+        param ($TargetDomain, $DsrmPass, $TargetLog)
 
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Promote Server to Domain Controller ($TargetDomain)" -LogPath $LogFile
+        # Log task execution on the server
+        $dir = Split-Path -Path $TargetLog -Parent
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -Path $dir)) {
+            New-Item -Path $dir -ItemType Directory -Force | Out-Null
         }
+        Add-Content -Path $TargetLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Promote server to DC ($TargetDomain)" -Encoding UTF8
 
+        # Install AD DS role and promote server to a new forest root DC
         Install-WindowsFeature -Name AD-Domain-Services -IncludeManagementTools | Out-Null
         Import-Module -Name ADDSDeployment
         Install-ADDSForest `
             -DomainName $TargetDomain `
             -SafeModeAdministratorPassword $DsrmPass `
             -Force
-    } -ArgumentList $DomainName, $safePass, $LogPath
+    } -ArgumentList $DomainName, $dsrmSecurePass, $LogPath
 }
 
-Promote-ToDomainController
 
-
+# Function to connect a client PC to domain and enable remote PSsessions
 function Connect-DomainPC {
+    [CmdletBinding()]
     param (
-        [string]$ServerIP = "192.168.20.3",
-        [string]$DomainName = "JYmicksandmacks.local",
+        [Parameter(Mandatory = $true)]
+        [string]$TargetComputer,
+
+        [string]$DomainName = "XXmicksandmacks.local",
         [string]$InterfaceAlias = "Ethernet0",
         [string]$LogPath = "C:\Logs\logs.txt",
-        [switch]$JoinDomain
+        [switch]$JoinDomainFirst
     )
 
-    if ($JoinDomain) {
-        # 1. Point Ethernet0 DNS to the Domain Controller (Server at 192.168.20.3)
-        Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $ServerIP
-        Get-DnsClientServerAddress -AddressFamily IPv4
-
-        # 2. Join the client to JYmicksandmacks.local and reboot
-        Add-Computer -DomainName $DomainName -Credential (Get-Credential) -Restart
+    # Optional helper to point DNS to DC and join this client to the domain
+    if ($JoinDomainFirst) {
+        Set-DnsClientServerAddress -InterfaceAlias $InterfaceAlias -ServerAddresses $TargetComputer
+        Add-Computer -DomainName $DomainName -Credential (Get-Credential -Message "Enter domain credentials to join $DomainName") -Restart
         return
     }
 
-    $cred = Get-Credential -Message "Enter domain credentials for $ServerIP"
-    $session = New-PSSession -ComputerName $ServerIP -Credential $cred
+    # Open an authenticated PowerShell remoting session within the domain
+    $cred = Get-Credential -Message "Enter domain credentials for $TargetComputer"
+    $session = New-PSSession -ComputerName $TargetComputer -Credential $cred
 
-    if ($ServerIP -eq "192.168.20.3") {
-        Invoke-Command -Session $session -ScriptBlock {
-            param ($File)
-            if (Get-Command Write-ServerLog -ErrorAction SilentlyContinue) {
-                Write-ServerLog -Task "Connect PowerShell session from domain client" -LogPath $File
-            }
-        } -ArgumentList $LogPath
-    }
+    Invoke-Command -Session $session -ScriptBlock {
+        param ($TargetLog, $RemoteHost)
+        $dir = Split-Path -Path $TargetLog -Parent
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -Path $dir)) {
+            New-Item -Path $dir -ItemType Directory -Force | Out-Null
+        }
+        Add-Content -Path $TargetLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Connected PS session to $RemoteHost" -Encoding UTF8
+    } -ArgumentList $LogPath, $TargetComputer
 
     Enter-PSSession -Session $session
 }
 
+# Function to add Organizational Units (OUs) in Active Directory from a CSV file remotely
 function Add-ADOUFromCsv {
+    [CmdletBinding()]
     param (
         [string]$CsvPath = "C:\myscript\ou.csv",
-        [string]$ServerIP = "192.168.20.3",
-        [string]$DefaultPath = "DC=JYmicksandmacks,DC=local",
+        [Parameter(Mandatory = $true)]
+        [string]$ServerIP,
+        [string]$DomainBase = "DC=XXmicksandmacks,DC=local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
     if (-not (Test-Path -Path $CsvPath)) {
-        Write-Warning "CSV file not found on client: $CsvPath"
+        Write-Warning "OU CSV file not found: $CsvPath"
         return
     }
 
-    $ous = Import-Csv -Path $CsvPath
+    $ouRows = Import-Csv -Path $CsvPath
     $cred = Get-Credential -Message "Enter domain admin credentials for $ServerIP"
 
     Invoke-Command -ComputerName $ServerIP -Credential $cred -ScriptBlock {
-        param ($OuList, $FallbackPath, $LogFile)
+        param ($Ous, $BaseDn, $TargetLog)
 
         Import-Module ActiveDirectory -ErrorAction Stop
+        Add-Content -Path $TargetLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Add AD OUs from CSV" -Encoding UTF8
 
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Add Organizational Units from local client CSV" -LogPath $LogFile
-        }
-
-        foreach ($row in $OuList) {
+        foreach ($row in $Ous) {
             $ouName = $row.OUName.Trim()
-            $targetPath = if (-not [string]::IsNullOrWhiteSpace($row.Path)) { $row.Path.Trim() } else { $FallbackPath }
-
             if ([string]::IsNullOrWhiteSpace($ouName)) { continue }
 
+            $targetPath = if (-not [string]::IsNullOrWhiteSpace($row.Path)) { $row.Path.Trim() } else { $BaseDn }
             $dn = "OU=$ouName,$targetPath"
-            $exists = $false
 
-            try {
-                $null = Get-ADOrganizationalUnit -Identity $dn -ErrorAction Stop
-                $exists = $true
-            }
-            catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
-                $exists = $false
-            }
-
-            if ($exists) {
-                Write-Output "OU already exists: $dn"
-            }
-            else {
+            if (-not (Get-ADOrganizationalUnit -Identity $dn -ErrorAction SilentlyContinue)) {
                 New-ADOrganizationalUnit -Name $ouName -Path $targetPath -ProtectedFromAccidentalDeletion $false
                 Write-Output "Created OU: $dn"
             }
+            else {
+                Write-Output "OU already exists: $dn"
+            }
         }
-    } -ArgumentList $ous, $DefaultPath, $LogPath
+    } -ArgumentList $ouRows, $DomainBase, $LogPath
 }
 
-Add-ADOUFromCsv
 
+# Function to add Active Directory users from CSV file with validation of OU and user existence
 function Add-ADUserFromCsv {
+    [CmdletBinding()]
     param (
         [string]$CsvPath = "C:\myscript\users.csv",
-        [string]$ServerIP = "192.168.20.3",
-        [string]$DomainBase = "DC=JYmicksandmacks,DC=local",
-        [string]$DomainSuffix = "JYmicksandmacks.local",
+        [Parameter(Mandatory = $true)]
+        [string]$ServerIP,
+        [string]$DomainBase = "DC=XXmicksandmacks,DC=local",
+        [string]$DomainSuffix = "XXmicksandmacks.local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
-
+    
+    # Check if the CSV file exists, else warn and exit
     if (-not (Test-Path -Path $CsvPath)) {
-        Write-Warning "CSV file not found on client: $CsvPath"
+        Write-Warning "User CSV file not found: $CsvPath"
         return
     }
 
-    $users = Import-Csv -Path $CsvPath
+    $userRows = Import-Csv -Path $CsvPath
     $cred = Get-Credential -Message "Enter domain admin credentials for $ServerIP"
 
+    # Remotely add AD users with password and OU validation
     Invoke-Command -ComputerName $ServerIP -Credential $cred -ScriptBlock {
-        param ($UserList, $BaseDn, $UpnSuffix, $LogFile)
+        param ($Users, $BaseDn, $UpnDomain, $TargetLog)
 
         Import-Module ActiveDirectory -ErrorAction Stop
+        Add-Content -Path $TargetLog -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Add AD users from CSV" -Encoding UTF8
 
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Add AD users from local client CSV" -LogPath $LogFile
-        }
-
-        foreach ($row in $UserList) {
+        foreach ($row in $Users) {
             $name = $row.Name.Trim()
             $sam = $row.SamAccountName.Trim()
             $ouName = $row.OU.Trim()
-            $upn = if (-not [string]::IsNullOrWhiteSpace($row.UserPrincipalName)) {
-                $row.UserPrincipalName.Trim()
-            }
-            else {
-                "$sam@$UpnSuffix"
-            }
-            $plainPassword = $row.Password.Trim()
+            $plainPass = $row.Password.Trim()
 
             if ([string]::IsNullOrWhiteSpace($sam) -or [string]::IsNullOrWhiteSpace($ouName)) {
-                Write-Warning "Skipping row with missing SamAccountName or OU: $name"
+                Write-Warning "Skipping incomplete row for '$name'."
                 continue
             }
 
             $ouPath = "OU=$ouName,$BaseDn"
-
-            try {
-                $null = Get-ADOrganizationalUnit -Identity $ouPath -ErrorAction Stop
-            }
-            catch {
-                Write-Warning "Target OU not found: $ouPath (skipping user $sam)"
+            if (-not (Get-ADOrganizationalUnit -Identity $ouPath -ErrorAction SilentlyContinue)) {
+                Write-Warning "OU '$ouPath' not found; skipping user '$sam'."
                 continue
             }
 
-            $existingUser = Get-ADUser -Filter "SamAccountName -eq '$sam'" -ErrorAction SilentlyContinue
-            if ($existingUser) {
+            if (Get-ADUser -Filter "SamAccountName -eq '$sam'" -ErrorAction SilentlyContinue) {
                 Write-Output "User already exists: $sam"
                 continue
             }
 
-            $securePass = ConvertTo-SecureString -String $plainPassword -AsPlainText -Force
+            $upn = if (-not [string]::IsNullOrWhiteSpace($row.UserPrincipalName)) {
+                $row.UserPrincipalName.Trim()
+            }
+            else {
+                "$sam@$UpnDomain"
+            }
 
+            # Convert plaintext password to secure string for AD user creation
+            $securePass = ConvertTo-SecureString -String $plainPass -AsPlainText -Force
+            # Create new AD user with specified properties and password
             New-ADUser `
                 -Name $name `
                 -SamAccountName $sam `
@@ -298,45 +268,42 @@ function Add-ADUserFromCsv {
 
             Write-Output "Created user '$sam' in $ouPath"
         }
-    } -ArgumentList $users, $DomainBase, $DomainSuffix, $LogPath
+    } -ArgumentList $userRows, $DomainBase, $DomainSuffix, $LogPath
 }
 
-Add-ADUserFromCsv
 
+# Function to join a computer to the domain remotely from the server
 function Add-ComputerToDomainFromServer {
+    [CmdletBinding()]
     param (
         [Parameter(Mandatory = $true)]
         [string]$TargetComputer,
-        [string]$DomainName = "JYmicksandmacks.local",
+
+        [string]$DomainName = "XXmicksandmacks.local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
     Import-Module ActiveDirectory -ErrorAction Stop
 
-    # 1. Verify the target computer is contactable from the Server
+    # Verify target computer is reachable before attempting domain join
     if (-not (Test-Connection -ComputerName $TargetComputer -Count 2 -Quiet)) {
-        Write-Warning "Cannot contact '$TargetComputer' from the server. Check IP/hostname, network, and firewall."
+        Write-Warning "Target '$TargetComputer' is not reachable from the server."
         return
     }
 
-    # 2. Prompt for administrator credentials
-    $cred = Get-Credential -Message "Enter domain/local administrator credentials to join $TargetComputer to $DomainName"
+    $cred = Get-Credential -Message "Enter administrator credentials to join '$TargetComputer' to '$DomainName'"
 
-    # 3. Join the target computer to the domain and restart it
     try {
         Add-Computer -ComputerName $TargetComputer -DomainName $DomainName -Credential $cred -Restart -Force -ErrorAction Stop
-        Write-Output "Join command sent for '$TargetComputer' to '$DomainName'. Computer will restart."
-
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Joined $TargetComputer to $DomainName from server" -LogPath $LogPath
-        }
+        Write-ServerLog -Task "Joined '$TargetComputer' to '$DomainName' from server" -LogPath $LogPath
+        Write-Output "Domain join initiated for '$TargetComputer' ($DomainName); restarting."
     }
     catch {
         Write-Warning "Failed to join '$TargetComputer' to '$DomainName': $_"
     }
 }
 
-
+# Function to configure DHCP scope on Windows Server with specified parameters
 function Set-LabDhcpScope {
     param (
         [string]$ScopeName = "Lab_10_1_1_0",
@@ -348,7 +315,8 @@ function Set-LabDhcpScope {
         [string]$DnsDomain = "w2k22ad.local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
-
+    
+    # Install DHCP role if not installed
     if (-not (Get-WindowsFeature -Name DHCP).Installed) {
         Install-WindowsFeature -Name DHCP -IncludeManagementTools | Out-Null
     }
@@ -357,6 +325,7 @@ function Set-LabDhcpScope {
     Write-Output "Checking existing IPv4 DHCP scopes..."
     $existingScopes = Get-DhcpServerv4Scope -ErrorAction SilentlyContinue
 
+    # Display existing scopes or state none found
     if ($existingScopes) {
         Write-Output "Existing DHCP scopes found:"
         $existingScopes | Select-Object ScopeId, Name, StartRange, EndRange, SubnetMask, State | Format-Table -AutoSize
@@ -365,6 +334,7 @@ function Set-LabDhcpScope {
         Write-Output "No existing IPv4 DHCP scopes found."
     }
 
+    # Create scope if does not already exist
     $targetScope = Get-DhcpServerv4Scope -ScopeId "10.1.1.0" -ErrorAction SilentlyContinue
     if (-not $targetScope) {
         Add-DhcpServerv4Scope `
@@ -380,6 +350,7 @@ function Set-LabDhcpScope {
         Write-Output "Scope 10.1.1.0 already exists."
     }
 
+    # Set DHCP scope option values like router and DNS servers
     Set-DhcpServerv4OptionValue -ScopeId "10.1.1.0" -Router $RouterIP -DnsServer $DnsServer -DnsDomain $DnsDomain -Force
 
     try {
@@ -388,17 +359,24 @@ function Set-LabDhcpScope {
     catch {
     }
 
+
+    # Show configured scope details
     Get-DhcpServerv4Scope -ScopeId "10.1.1.0" | Select-Object ScopeId, Name, StartRange, EndRange, SubnetMask, State
 
+    # Log the DHCP scope configuration
     if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
         Write-ServerLog -Task "Configured DHCP scope 10.1.1.0/24" -LogPath $LogPath
     }
 }
 
-
+# Function to retrieve and log the top 10 system error events on a computer
 function Get-TopTenSystemErrors {
+    [CmdletBinding()]
     param (
-        [string]$ComputerName = $env:COMPUTERNAME,
+        # Accepts an IP address or computer name within the domain
+        [Parameter(Mandatory = $true)]
+        [string]$ComputerName,
+
         [string]$OutputPath = "C:\myLogs\toptenerrors.txt",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
@@ -410,19 +388,17 @@ function Get-TopTenSystemErrors {
     }
 
     try {
+        # Retrieve last 10 error events from system log and save to file
         $errors = Get-WinEvent -ComputerName $ComputerName -FilterHashtable @{
             LogName = 'System'
-            Level   = 2   # 1 = Critical, 2 = Error, 3 = Warning, 4 = Information
+            Level   = 2   # Error level events
         } -MaxEvents 10 -ErrorAction Stop |
             Select-Object TimeCreated, Id, ProviderName, LevelDisplayName, Message
 
+        # Pipe/export top 10 system errors to C:\myLogs\toptenerrors.txt
         $errors | Out-File -FilePath $OutputPath -Encoding UTF8 -Width 200
+        Write-ServerLog -Task "Exported top 10 System errors from $ComputerName to $OutputPath" -LogPath $LogPath
 
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Exported top 10 System errors from $ComputerName to $OutputPath" -LogPath $LogPath
-        }
-
-        Write-Output "Top 10 System errors from '$ComputerName' saved to '$OutputPath'."
         return $errors
     }
     catch {
@@ -430,135 +406,118 @@ function Get-TopTenSystemErrors {
     }
 }
 
+# Function to register a scheduled task on a computer to run disk cleanup daily at 6 AM
 function Register-DailyDiskCleanup {
+    [CmdletBinding()]
     param (
+        # Defaults to localhost if no target IP/host is supplied
         [string]$ComputerName = "localhost",
         [string]$TaskName = "DailyDiskCleanup6AM",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
-
+    
+    # Determine if task is created locally or remotely
     $isLocal = ($ComputerName -eq "localhost") -or
                ($ComputerName -eq "127.0.0.1") -or
                ($ComputerName -eq $env:COMPUTERNAME)
-
-    $taskScriptBlock = {
+    
+    # Script block defining the scheduled task for disk cleanup
+    $registerBlock = {
         param ($Name)
 
-        # Clean temporary files and Recycle Bin for daily automated maintenance
-        $actionScript = {
-            Remove-Item -Path "$env:windir\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -Path "$env:TEMP\*" -Recurse -Force -ErrorAction SilentlyContinue
-            Clear-RecycleBin -Force -ErrorAction SilentlyContinue
-        }
+        $cleanupCmd = "Remove-Item -Path '$env:windir\Temp\*','$env:TEMP\*' -Recurse -Force -ErrorAction SilentlyContinue; Clear-RecycleBin -Force -ErrorAction SilentlyContinue"
+        $encodedCmd = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanupCmd))
 
-        $encodedCommand = [Convert]::ToBase64String(
-            [Text.Encoding]::Unicode.GetBytes($actionScript.ToString())
-        )
-
-        $action = New-ScheduledTaskAction `
-            -Execute "powershell.exe" `
-            -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCommand"
-
+        $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -EncodedCommand $encodedCmd"
         $trigger = New-ScheduledTaskTrigger -Daily -At 6:00AM
+        $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
 
-        $principal = New-ScheduledTaskPrincipal `
-            -UserId "SYSTEM" `
-            -LogonType ServiceAccount `
-            -RunLevel Highest
-
-        $settings = New-ScheduledTaskSettingsSet `
-            -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries `
-            -StartWhenAvailable
-
-        Register-ScheduledTask `
-            -TaskName $Name `
-            -Action $action `
-            -Trigger $trigger `
-            -Principal $principal `
-            -Settings $settings `
-            -Force | Out-Null
-
+        Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
         Get-ScheduledTask -TaskName $Name | Select-Object TaskName, State
     }
 
     try {
-        if ($isLocal) {
-            $result = & $taskScriptBlock -Name $TaskName
+        $result = if ($isLocal) {
+            & $registerBlock -Name $TaskName
         }
         else {
-            $result = Invoke-Command -ComputerName $ComputerName -ScriptBlock $taskScriptBlock -ArgumentList $TaskName -ErrorAction Stop
+            Invoke-Command -ComputerName $ComputerName -ScriptBlock $registerBlock -ArgumentList $TaskName -ErrorAction Stop
         }
 
-        if (Get-Command -Name Write-ServerLog -ErrorAction SilentlyContinue) {
-            Write-ServerLog -Task "Registered daily 6 AM disk cleanup task '$TaskName' on $ComputerName" -LogPath $LogPath
-        }
-
-        Write-Output "Scheduled task '$TaskName' configured to run daily at 06:00 on '$ComputerName':"
-        $result
+        Write-ServerLog -Task "Registered daily 6:00 AM disk cleanup '$TaskName' on $ComputerName" -LogPath $LogPath
+        return $result
     }
     catch {
-        Write-Warning "Failed to register scheduled task '$TaskName' on '$ComputerName': $_"
+        Write-Warning "Failed to schedule task '$TaskName' on '$ComputerName': $_"
     }
 }
 
+#Deploy Shared Drive (S:) Logon Script via Windows Server 2022 GPO
+function Deploy-SharedDriveGPO {
+    [CmdletBinding()]
+    param (
+        [string]$ShareName = "mickandmacks_share",
+        [string]$SharePath = "C:\Shares\mickandmacks_share",
+        [string]$DriveLetter = "S",
+        [string]$FileServerFqdn = "server1.w2k22ad.local",
+        [string]$GpoName = "Map mickandmacks_share (S:)",
+        [string]$LogPath = "C:\Logs\logs.txt"
+    )
 
-# 1. Create folder and SMB share if not already present (adjust path if needed)
-$sharePath = "C:\Shares\mickandmacks_share"
-$shareName = "mickandmacks_share"
-$domainFqdn = (Get-ADDomain).DNSRoot
+    Import-Module GroupPolicy, ActiveDirectory -ErrorAction Stop
 
-if (-not (Test-Path -Path $sharePath)) {
-    New-Item -Path $sharePath -ItemType Directory -Force | Out-Null
+    $domain = Get-ADDomain
+    $domainFqdn = $domain.DNSRoot
+    $domainDn = $domain.DistinguishedName
+
+    # 1. Create folder and SMB share for mickandmacks_share
+    if (-not (Test-Path -Path $SharePath)) {
+        New-Item -Path $SharePath -ItemType Directory -Force | Out-Null
+    }
+    if (-not (Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue)) {
+        New-SmbShare -Name $ShareName -Path $SharePath -FullAccess "Authenticated Users" | Out-Null
+    }
+
+    # 2. Write logon script to SYSVOL to map drive S:
+    $sysvolScripts = "\\$domainFqdn\SYSVOL\$domainFqdn\scripts"
+    if (-not (Test-Path -Path $sysvolScripts)) {
+        New-Item -Path $sysvolScripts -ItemType Directory -Force | Out-Null
+    }
+
+    $uncTarget = "\\$FileServerFqdn\$ShareName"
+    $logonScriptPath = Join-Path -Path $sysvolScripts -ChildPath "Map-MicksAndMacksDrive.ps1"
+
+    @"
+`$Drive = "$DriveLetter"
+`$Unc   = "$uncTarget"
+
+if (Get-PSDrive -Name `$Drive -ErrorAction SilentlyContinue) {
+    Remove-PSDrive -Name `$Drive -Force -ErrorAction SilentlyContinue
 }
-
-if (-not (Get-SmbShare -Name $shareName -ErrorAction SilentlyContinue)) {
-    New-SmbShare -Name $shareName -Path $sharePath -FullAccess "Authenticated Users" | Out-Null
+if (Get-SmbMapping -LocalPath "`${Drive}:" -ErrorAction SilentlyContinue) {
+    net use "`${Drive}:" /delete /yes | Out-Null
 }
+New-PSDrive -Name `$Drive -PSProvider FileSystem -Root `$Unc -Persist -Scope Global -ErrorAction Stop | Out-Null
+"@ | Set-Content -Path $logonScriptPath -Encoding UTF8
 
-# 2. Create the logon script in SYSVOL so all DCs host it
-$sysvolScripts = "\\$domainFqdn\SYSVOL\$domainFqdn\scripts"
-if (-not (Test-Path -Path $sysvolScripts)) {
-    New-Item -Path $sysvolScripts -ItemType Directory -Force | Out-Null
+    # 3. Create and link the GPO at the domain root
+    $gpo = Get-GPO -Name $GpoName -ErrorAction SilentlyContinue
+    if (-not $gpo) {
+        $gpo = New-GPO -Name $GpoName
+    }
+    if (-not ($gpo | Get-GPOInheritance -Target $domainDn -ErrorAction SilentlyContinue)) {
+        New-GPLink -Name $GpoName -Target $domainDn -LinkEnabled Yes -ErrorAction SilentlyContinue
+    }
+
+    Write-ServerLog -Task "Created GPO '$GpoName' and logon script for drive ${DriveLetter}: ($uncTarget)" -LogPath $LogPath
+
+    [PSCustomObject]@{
+        GpoName        = $GpoName
+        LinkedTo       = $domainDn
+        UncShare       = $uncTarget
+        DriveLetter    = "${DriveLetter}:"
+        SysvolScript   = $logonScriptPath
+        NextGpmcStep   = "In Group Policy Management, edit '$GpoName' -> User Configuration -> Policies -> Windows Settings -> Scripts (Logon) -> PowerShell Scripts, and add '$logonScriptPath'."
+    }
 }
-
-$scriptFile = Join-Path -Path $sysvolScripts -ChildPath "Map-MicksAndMacksDrive.ps1"
-
-@'
-$DriveLetter = "S"
-$UncPath     = "\\server1.w2k22ad.local\mickandmacks_share"
-
-# Remove existing S: mapping if already present so it reconnects cleanly
-if (Get-PSDrive -Name $DriveLetter -ErrorAction SilentlyContinue) {
-    Remove-PSDrive -Name $DriveLetter -Force -ErrorAction SilentlyContinue
-}
-
-if (Get-SmbMapping -LocalPath "${DriveLetter}:" -ErrorAction SilentlyContinue) {
-    net use "${DriveLetter}:" /delete /yes | Out-Null
-}
-
-New-PSDrive -Name $DriveLetter -PSProvider FileSystem -Root $UncPath -Persist -Scope Global -ErrorAction Stop | Out-Null
-'@ | Set-Content -Path $scriptFile -Encoding UTF8
-
-Get-Content -Path $scriptFile
-
-Import-Module GroupPolicy, ActiveDirectory -ErrorAction Stop
-
-$gpoName = "Map MicksAndMacks Share (S:)"
-$domainDn = (Get-ADDomain).DistinguishedName
-$domainFqdn = (Get-ADDomain).DNSRoot
-
-# Create GPO if it does not exist
-$gpo = Get-GPO -Name $gpoName -ErrorAction SilentlyContinue
-if (-not $gpo) {
-    $gpo = New-GPO -Name $gpoName
-}
-
-# Link GPO to the domain root (or target a specific OU instead)
-if (-not ($gpo | Get-GPOInheritance -Target $domainDn -ErrorAction SilentlyContinue)) {
-    New-GPLink -Name $gpoName -Target $domainDn -LinkEnabled Yes -ErrorAction SilentlyContinue
-}
-
-# Configure User Logon script in GPO registry/scripts extension via GPMC UI or XML/LGPO
-Write-Output "GPO '$gpoName' created and linked to '$domainDn'."
-Write-Output "Script path in SYSVOL: \\$domainFqdn\SYSVOL\$domainFqdn\scripts\Map-MicksAndMacksDrive.ps1"
