@@ -1,4 +1,5 @@
-﻿function connect-to-computer{
+﻿#ClientPC initiates PSRemote session to WinServer
+function connect-to-computer{
 	param(
 		[string]$ServerIP
     )
@@ -67,7 +68,7 @@ function Test-ServerConnectionAndLog {
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
-    # Confirm scripts are executing on the server and show basic identity/host details
+    # Confirm scripts are executing on the server and show host details
     $serverInfo = [PSCustomObject]@{
         ServerName = $env:COMPUTERNAME
         IPv4       = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notlike "*Loopback*" } | Select-Object -First 1).IPAddress
