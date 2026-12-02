@@ -135,7 +135,7 @@ function Connect-DomainPC {
         [Parameter(Mandatory = $true)]
         [string]$TargetComputer,
 
-        [string]$DomainName = "XXmicksandmacks.local",
+        [string]$DomainName = "JYmicksandmacks.local",
         [string]$InterfaceAlias = "Ethernet0",
         [string]$LogPath = "C:\Logs\logs.txt",
         [switch]$JoinDomainFirst
