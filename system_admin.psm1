@@ -172,7 +172,7 @@ function Add-ADOUFromCsv {
         [string]$CsvPath = "C:\myscript\ou.csv",
         [Parameter(Mandatory = $true)]
         [string]$ServerIP,
-        [string]$DomainBase = "DC=XXmicksandmacks,DC=local",
+        [string]$DomainBase = "DC=JYmicksandmacks,DC=local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
@@ -223,8 +223,8 @@ function Add-ADUserFromCsv {
         [string]$CsvPath = "C:\myscript\users.csv",
         [Parameter(Mandatory = $true)]
         [string]$ServerIP,
-        [string]$DomainBase = "DC=XXmicksandmacks,DC=local",
-        [string]$DomainSuffix = "XXmicksandmacks.local",
+        [string]$DomainBase = "DC=JYmicksandmacks,DC=local",
+        [string]$DomainSuffix = "JYmicksandmacks.local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
@@ -304,7 +304,7 @@ function Add-ComputerToDomainFromServer {
         [Parameter(Mandatory = $true)]
         [string]$TargetComputer,
 
-        [string]$DomainName = "XXmicksandmacks.local",
+        [string]$DomainName = "JYmicksandmacks.local",
         [string]$LogPath = "C:\Logs\logs.txt"
     )
 
